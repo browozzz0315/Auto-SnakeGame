@@ -57,6 +57,7 @@ public class GamePanel extends JPanel {
         // 重置失敗原因
         failureReason = "";
         score = 0;
+        steps = 0;
         paused = false;
         running = true;
 
@@ -214,7 +215,6 @@ public class GamePanel extends JPanel {
         g.setColor(Color.red);
         g.setFont(new java.awt.Font("Ink Free", java.awt.Font.BOLD, 40));
         java.awt.FontMetrics metrics1 = getFontMetrics(g.getFont());
-        int score = snakeBody.size() - 3; // 初始長度為 3
         g.drawString("Score: " + score, (SCREEN_WIDTH - metrics1.stringWidth("Score: " + score)) / 2, offsetY + g.getFont().getSize());
 
         // 顯示失敗原因

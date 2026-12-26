@@ -7,6 +7,7 @@ public class SnakeSimulator {
 
     // 遊戲常數，與 GamePanel 保持一致
     private final int UNIT_SIZE = 25;
+    private static final int INITIAL_LENGTH = 4;
     private final int SCREEN_WIDTH;
     private final int SCREEN_HEIGHT;
     private final int GAME_UNITS;
@@ -23,8 +24,6 @@ public class SnakeSimulator {
     private char direction;
     // 遊戲步數
     private int steps;
-    // 最大步數限制，避免無解時無限循環
-    private int MAX_STEPS = 300;
     private int TOTAL_STEPS;
 
     public SnakeSimulator(int width, int height) {
@@ -32,62 +31,32 @@ public class SnakeSimulator {
         this.SCREEN_HEIGHT = height;
         this.GAME_UNITS = (SCREEN_WIDTH * SCREEN_HEIGHT) / (UNIT_SIZE * UNIT_SIZE);
         this.random = new Random();
-        this.MAX_STEPS =  SCREEN_WIDTH + SCREEN_HEIGHT;
     }
 
     // 執行一場完整的遊戲，並回傳得分與步數
-    public SimulationResult run(AI_Decision_Maker ai) {
+    // maxStepsWithoutFood：連續這麼多步沒吃到食物就結束，避免無限繞圈
+    public SimulationResult run(AI_Decision_Maker ai, int maxStepsWithoutFood) {
         initGame();
-        double totalProximityReward = 0; // <<< 初始化過程獎勵
 
-        while (running && steps < MAX_STEPS) {
-            // 1. 移動前的距離
-            // 使用曼哈頓距離，計算成本較低且適合網格遊戲
-            int distBefore = Math.abs(snakeBody.get(0).x - food.x) + Math.abs(snakeBody.get(0).y - food.y);
-
+        while (running && steps < maxStepsWithoutFood) {
             direction = ai.decideDirection(snakeBody, food, new Dimension(SCREEN_WIDTH, SCREEN_HEIGHT));
             move();
-
-            // 2. 移動後的距離
-            int distAfter = Math.abs(snakeBody.get(0).x - food.x) + Math.abs(snakeBody.get(0).y - food.y);
-            // 3. 根據距離變化給予獎懲
-            if (distAfter < distBefore) {
-                totalProximityReward += 1.0; // 靠近食物，給予獎勵
-            } else {
-                // 沒有靠近 (可能平行移動或遠離)，給予懲罰
-                // 懲罰稍微大於獎勵，可以避免蛇原地“抖動”來刷分
-                totalProximityReward -= 1.5;
-            }
-
-            // 檢查是否吃到食物，這部分邏輯很重要
-            boolean foodEaten = (snakeBody.get(0).equals(food)); // 假設 checkFood() 會回傳是否吃到
-            // 如果這一步吃到了食物，通常食物會刷新到新位置
-            // 此時 distAfter 會突然變很大，導致一次不公平的巨大懲罰
-            // 因此，如果吃到食物，可以抵銷這一步的懲罰，甚至給予額外獎勵
-            if (foodEaten) {
-                // 選擇一種策略：
-                // 策略 A: 給予一個大獎勵，覆蓋剛才的計算
-                totalProximityReward += 5.0; // 例如額外給 5 分
-                // 策略 B: 移除剛剛發生的懲罰（如果有的話）
-                // (這個比較複雜，因為你不知道上一步是獎是罰，策略A更簡單直接)
-            }
-
             checkFood();
             checkCollisions();
         }
 
-        return new SimulationResult(getScore(), TOTAL_STEPS, totalProximityReward);
+        return new SimulationResult(getScore(), TOTAL_STEPS);
     }
 
     // 初始化遊戲
     private void initGame() {
         snakeBody = new ArrayList<>();
-        int intiX = 0;
-        int intiY = 0;
-        // 初始蛇長度為 3
-        snakeBody.add(new Point(intiX, intiY));
-        snakeBody.add(new Point(intiX - UNIT_SIZE, intiY));
-        snakeBody.add(new Point(intiX - UNIT_SIZE * 2, intiY));
+        // 與 GamePanel 相同：從畫面中心開始，長度為 4
+        int startX = (SCREEN_WIDTH / (2 * UNIT_SIZE)) * UNIT_SIZE;
+        int startY = (SCREEN_HEIGHT / (2 * UNIT_SIZE)) * UNIT_SIZE;
+        for (int i = 0; i < INITIAL_LENGTH; i++) {
+            snakeBody.add(new Point(startX - i * UNIT_SIZE, startY));
+        }
 
         direction = 'R'; // 預設向右
         running = true;
@@ -129,8 +98,12 @@ public class SnakeSimulator {
     // 檢查是否吃到食物
     private void checkFood() {
         if (snakeBody.get(0).equals(food)) {
-            placeFood();
             steps = 0;
+            if (snakeBody.size() >= GAME_UNITS) {
+                running = false; // 畫面已填滿，沒有地方可以放食物
+                return;
+            }
+            placeFood();
         }
     }
 
@@ -151,28 +124,28 @@ public class SnakeSimulator {
         }
     }
 
-    // 放置食物
+    // 放置食物 (不能生成在蛇身上)
     private void placeFood() {
-        int x = random.nextInt((int)(SCREEN_WIDTH / UNIT_SIZE)) * UNIT_SIZE;
-        int y = random.nextInt((int)(SCREEN_HEIGHT / UNIT_SIZE)) * UNIT_SIZE;
-        food = new Point(x, y);
+        do {
+            int x = random.nextInt(SCREEN_WIDTH / UNIT_SIZE) * UNIT_SIZE;
+            int y = random.nextInt(SCREEN_HEIGHT / UNIT_SIZE) * UNIT_SIZE;
+            food = new Point(x, y);
+        } while (snakeBody.contains(food));
     }
 
     // 獲取得分
     private int getScore() {
-        return snakeBody.size() - 3;
+        return snakeBody.size() - INITIAL_LENGTH;
     }
 
     // 模擬結果類別
     public static class SimulationResult {
         public int score;
         public int steps;
-        public final double proximityReward; //鄰近獎勵
 
-        public SimulationResult(int score, int steps, double proximityReward) {
+        public SimulationResult(int score, int steps) {
             this.score = score;
             this.steps = steps;
-            this.proximityReward = proximityReward;
         }
     }
 }

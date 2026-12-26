@@ -1,28 +1,25 @@
 import java.awt.Point;
 import java.awt.Dimension;
-import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
-import java.util.ArrayList;
 
 public class NeuralNetworkAI implements AI_Decision_Maker {
     private final NeuralNetwork neuralNetwork;
 
-    // 神經網路結構參數
-    private static final int NUM_INPUTS = 22;
-    private static final int NUM_HIDDEN = 16;
-    private static final int NUM_OUTPUTS = 3;
-
     public NeuralNetworkAI(double[] genes) {
-        this.neuralNetwork = new NeuralNetwork(NUM_INPUTS, NUM_HIDDEN, NUM_OUTPUTS);
+        this.neuralNetwork = new NeuralNetwork(GameSettings.NUM_INPUTS, GameSettings.NUM_HIDDEN, GameSettings.NUM_OUTPUTS);
         this.neuralNetwork.setGenome(genes);
     }
 
     public NeuralNetworkAI(String filePath) {
-        this.neuralNetwork = NeuralNetwork.loadFromFile(filePath, NUM_INPUTS, NUM_HIDDEN, NUM_OUTPUTS);
+        this.neuralNetwork = NeuralNetwork.loadFromFile(filePath, GameSettings.NUM_INPUTS, GameSettings.NUM_HIDDEN, GameSettings.NUM_OUTPUTS);
         if (this.neuralNetwork == null) {
             System.err.println("Failed to load neural network from file: " + filePath);
         }
+    }
+
+    // 模型是否成功載入 (檔案不存在或基因長度不符時為 false)
+    public boolean isLoaded() {
+        return neuralNetwork != null;
     }
 
     /**
@@ -39,8 +36,6 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
         if (neuralNetwork == null) {
             return 'R'; // fallback to a default direction
         }
-        double[] inputs = createInputVector(snakeBody, food, boardSize);
-        double[] outputs = neuralNetwork.predict(inputs);
         char currentDirection = getCurrentDirection(snakeBody);
 
         // 添加安全檢查 - 避免立即撞死
@@ -57,6 +52,9 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
             Point nextPos = getNextPosition(head, possibleMoves[i]);
             isSafe[i] = isPositionSafe(nextPos, snakeBody, boardSize);
         }
+        double[] outputs = neuralNetwork.predict(createInputVector(
+                head, food, currentDirection, isSafe, reachableSpace(snakeBody, possibleMoves, isSafe, boardSize)));
+
         // 找出最高分且安全的移動
         double maxSafeOutput = Double.NEGATIVE_INFINITY;
         int bestSafeIndex = -1;
@@ -84,61 +82,79 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
         return possibleMoves[bestOutputIndex];
     }
 
-    private double[] createInputVector(List<Point> snakeBody, Point food, Dimension boardSize) {
-        double[] inputs = new double[22]; //牆壁跟身體各八個(方向)，食物3個(定位x、y軸&距離) + 蛇的身體 + 頭的定位 (2 x 8) + 3 + 1 + 2
-        Point head = snakeBody.get(0);
+    /**
+     * 所有輸入都以蛇頭目前的方向為準，與輸出 (直走、左轉、右轉) 一致，
+     * 這樣同一個策略不必針對上下左右各學一次。
+     * [0..2] 前、左、右是否危險 (1 = 危險)
+     * [3]    食物在右邊 (1)、左邊 (-1) 或同一直線 (0)
+     * [4]    食物在前方 (1)、後方 (-1) 或同一橫線 (0)
+     * [5..7] 往前、左、右走之後還剩多少活動空間 (0 ~ 1)
+     */
+    private double[] createInputVector(Point head, Point food, char direction, boolean[] isSafe, double[] space) {
+        Point forward = getNextPosition(new Point(0, 0), direction);
+        Point right = getNextPosition(new Point(0, 0), turnRight(direction));
+        int dx = food.x - head.x;
+        int dy = food.y - head.y;
 
-        int[] dx = {0, 0, -1, 1, -1, 1, -1, 1};
-        int[] dy = {-1, 1, 0, 0, -1, -1, 1, 1};
+        return new double[]{
+                isSafe[0] ? 0 : 1,
+                isSafe[1] ? 0 : 1,
+                isSafe[2] ? 0 : 1,
+                Integer.signum(dx * right.x + dy * right.y),
+                Integer.signum(dx * forward.x + dy * forward.y),
+                space[0],
+                space[1],
+                space[2]
+        };
+    }
 
-        // 前16個輸入：8方向的牆壁和身體距離
-        for (int i = 0; i < 8; i++) {
-            double distanceToWall = 1.0;
-            double distanceToBody = 1.0;
+    /**
+     * 計算往每個方向走之後能到達的格子數 (flood fill)，除以全部的空格數。
+     * 危險的方向為 0。
+     */
+    private double[] reachableSpace(List<Point> snakeBody, char[] moves, boolean[] isSafe, Dimension boardSize) {
+        int unit = GameSettings.UNIT_SIZE;
+        // 無條件進位，與 isPositionSafe 的邊界判斷一致
+        int cols = (boardSize.width + unit - 1) / unit;
+        int rows = (boardSize.height + unit - 1) / unit;
 
-            // 保持 20 格的檢測範圍，偵測立即危險
-            for (int d = 1; d <= 20; d++) {
-                int nextX = head.x + dx[i] * GameSettings.UNIT_SIZE * d; // 下一個點為八個方向的20格外
-                int nextY = head.y + dy[i] * GameSettings.UNIT_SIZE * d;
-                Point nextPoint = new Point(nextX, nextY);
-
-                // 檢查牆壁
-                if (nextX < 0 || nextX >= boardSize.width || nextY < 0 || nextY >= boardSize.height) {
-                    distanceToWall = (double) d / 20.0; //距離越近，值越小。
-                    break;
-                }
-
-                // 檢查身體碰撞
-                for (Point body : snakeBody) {
-                    if (body.equals(nextPoint)) {
-                        distanceToBody = (double) d / 20.0;
-                        break;
-                    }
-                }
-                if (distanceToBody > 0) break; // 找到最近的就停
-            }
-            inputs[i * 2] = distanceToWall;
-            inputs[i * 2 + 1] = distanceToBody;
+        // 0 = 空格，-1 = 身體，1 以上 = 屬於第幾塊區域。尾巴下一步會移開，視為空格
+        int[] region = new int[cols * rows];
+        int free = cols * rows;
+        for (int i = 0; i < snakeBody.size() - 1; i++) {
+            Point p = snakeBody.get(i);
+            int cell = p.y / unit * cols + p.x / unit;
+            if (region[cell] == 0) free--;
+            region[cell] = -1;
         }
 
-        // 全局食物位置資訊
-        double foodX = (food.x - head.x) / (double) boardSize.width;
-        double foodY = (food.y - head.y) / (double) boardSize.height;
-        // 將全局資訊加到輸入向量的最後
-        inputs[16] = foodX;
-        inputs[17] = foodY;
-        // 食物距離
-        double foodDistance = Math.sqrt(Math.pow(food.x - head.x, 2) + Math.pow(food.y - head.y, 2));
-        double maxDistance = Math.sqrt(Math.pow(boardSize.width, 2) + Math.pow(boardSize.height, 2));
-        inputs[18] = 1.0 - (foodDistance / maxDistance); // 正規化食物距離
+        double[] space = new double[3];
+        int[] regionSize = new int[4];
+        int[] queue = new int[free];
+        for (int i = 0; i < 3; i++) {
+            if (!isSafe[i]) continue;
+            Point start = getNextPosition(snakeBody.get(0), moves[i]);
+            int startCell = start.y / unit * cols + start.x / unit;
 
-        // 蛇的長度（正規化）
-        inputs[19] = Math.min(1.0, snakeBody.size() / 1400.0); // 假設最大長度為20
-        // 頭部位置（正規化）
-        inputs[20] = (double) head.x / boardSize.width;
-        inputs[21] = (double) head.y / boardSize.height;
-
-        return inputs;
+            // 同一塊區域只需要計算一次
+            if (region[startCell] == 0) {
+                int id = i + 1;
+                int count = 0;
+                queue[count++] = startCell;
+                region[startCell] = id;
+                for (int q = 0; q < count; q++) {
+                    int cell = queue[q];
+                    int x = cell % cols;
+                    if (x > 0 && region[cell - 1] == 0) { region[cell - 1] = id; queue[count++] = cell - 1; }
+                    if (x < cols - 1 && region[cell + 1] == 0) { region[cell + 1] = id; queue[count++] = cell + 1; }
+                    if (cell >= cols && region[cell - cols] == 0) { region[cell - cols] = id; queue[count++] = cell - cols; }
+                    if (cell < region.length - cols && region[cell + cols] == 0) { region[cell + cols] = id; queue[count++] = cell + cols; }
+                }
+                regionSize[id] = count;
+            }
+            space[i] = (double) regionSize[region[startCell]] / free;
+        }
+        return space;
     }
 
     private char getCurrentDirection(List<Point> snakeBody) {

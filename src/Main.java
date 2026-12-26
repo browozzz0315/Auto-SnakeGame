@@ -23,15 +23,15 @@ public class Main {
         frame.setUndecorated(true);
         frame.setExtendedState(JFrame.MAXIMIZED_BOTH); // 全螢幕顯示
 
-        AI_Decision_Maker ai;
+        AI_Decision_Maker ai = new TraditionalAI();
         File geneFile = new File("best_genes.txt");
         if (geneFile.exists() && geneFile.length() > 0) {
-            System.out.println("Loading trained AI model from " + geneFile.getName());
-            ai = new NeuralNetworkAI("best_genes.txt");
-        } else {
-            System.out.println("No trained AI found, using Traditional AI.");
-            ai = new TraditionalAI();
+            NeuralNetworkAI trained = new NeuralNetworkAI(geneFile.getName());
+            if (trained.isLoaded()) {
+                ai = trained;
+            }
         }
+        System.out.println("Using " + ai.getClass().getSimpleName());
 
         // 創建 GamePanel，並傳入重啟遊戲的邏輯
         gamePanel = new GamePanel(GameSettings.screenWidth, GameSettings.screenHeight, ai, v -> restartGame());

@@ -4,8 +4,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Random;
-import java.util.concurrent.CompletableFuture;
-import java.util.List;
+import java.util.stream.IntStream;
 
 public class GeneticAlgorithmAI {
 
@@ -14,76 +13,121 @@ public class GeneticAlgorithmAI {
 
     private static final int POPULATION_SIZE = 250; // 族群大小
     private static final double MUTATION_RATE = 0.1; //通常突變率會設定在 1% 到 5% (0.01 ~ 0.05) 之間。過高的突變率會讓演算法難以收斂到最佳解；過低則可能陷入局部最優解
-    private static final int MAX_GENERATIONS = 1000; // 最大世代數
+    private static final int MAX_GENERATIONS = 100; // 最大世代數
     private static final int ELITE_COUNT = (int) (POPULATION_SIZE * 0.1); // 保留前 10% 的精英。這是一個非常標準且有效的做法（稱為「精英主義」），可以確保每一代的最優個體不會因為交叉或突變而丟失。
 
+    private static final int GAMES_PER_INDIVIDUAL = 3; // 每個個體玩幾場取平均，降低運氣的影響
+    private static final int VALIDATION_INTERVAL = 5;  // 每隔幾代驗證一次
+    private static final int VALIDATION_CANDIDATES = 5; // 每次驗證前幾名
+    private static final int VALIDATION_GAMES = 40;    // 驗證時每個候選者玩幾場
+
+    private static final double FOOD_REWARD = 100.0; // 每吃到一顆食物的得分
+    private static final double STEP_PENALTY = 1.0;  // 每走一步的扣分，鼓勵走短的路線
+
     private final Random random = new Random();
-    // 訓練好的最佳基因
+    // 訓練好的最佳基因，以及它在驗證賽的成績
     private double[] bestGenes;
-    private double bestFitness = -1.0;
-    private final SnakeSimulator simulator;
+    private Validation best;
+    private final int width;
+    private final int height;
 
     public GeneticAlgorithmAI(int width, int height) {
         // 注意：建構子中不再進行訓練，它只負責初始化
-        this.simulator = new SnakeSimulator(width, height);
+        this.width = width;
+        this.height = height;
     }
 
     //  支援儲存和載入基因，並將輸出轉為日誌檔案，同時在訓練中途也能夠記錄進度。
     public void startTraining() {
         writeToLog("AI Training started...");
+        Individual[] population = initializePopulation();
 
-        CompletableFuture.runAsync(() -> {
-            Individual[] population = initializePopulation();
+        // 嘗試從檔案載入上次訓練的進度
+        double[] loadedGenes = loadGenes();
+        if (loadedGenes != null) {
+            population[0].genes = loadedGenes; // 將載入的基因放進族群
+            // 先替舊模型評分，新模型必須贏過它才能覆蓋存檔
+            bestGenes = loadedGenes;
+            best = validate(loadedGenes);
+            report("Resuming from saved model: " + best);
+        }
 
-            // 嘗試從檔案載入上次訓練的進度
-            double[] loadedGenes = loadGenes();
-            if (loadedGenes != null) {
-                Individual bestIndividual = new Individual(GameSettings.GENE_SIZE);
-                bestIndividual.genes = loadedGenes;
-                population[0] = bestIndividual; // 將載入的基因作為精英個體
-                System.out.println("Resuming training from a previously saved model.");
-                writeToLog("Resuming training from a previously saved model.");
+        for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
+            evaluatePopulation(population);
+            Arrays.sort(population, Comparator.comparingDouble(Individual::getFitness).reversed());
+            writeToLog("Generation " + generation + " - Best Fitness: " + population[0].getFitness());
+
+            if (generation % VALIDATION_INTERVAL == 0) {
+                updateBest(population, generation);
             }
 
-            for (int generation = 0; generation < MAX_GENERATIONS; generation++) {
-                evaluatePopulation(population);
-
-                Arrays.sort(population, Comparator.comparingDouble(Individual::getFitness).reversed());
-
-                Individual bestInGeneration = population[0];
-
-                if (bestInGeneration.getFitness() > bestFitness) {
-                    bestFitness = bestInGeneration.getFitness();
-                    bestGenes = bestInGeneration.genes;
-                    writeToLog("Generation " + (generation + 1) + " - New Best Fitness: " + bestFitness);
-                    System.out.println("Generation " +(generation + 1) + "：New Best Fitness = " +  bestInGeneration.getFitness());
-                    saveBestGenes(); // 找到更好的基因時立即保存
-                }else if(generation % 100 == 0){
-                    System.out.println("Generation " +(generation + 1) + "：Best Fitness = " +  bestInGeneration.getFitness());
-                } else {
-                    writeToLog("Generation " + (generation + 1) + " - Best Fitness: " + bestInGeneration.getFitness());
-                }
-
-                Individual[] nextPopulation = new Individual[POPULATION_SIZE];
-                for (int i = 0; i < ELITE_COUNT; i++) {
-                    nextPopulation[i] = population[i];
-                }
-
-                // 交叉與突變...
-                for (int i = ELITE_COUNT; i < POPULATION_SIZE; i++) {
-                    Individual parent1 = selectParent(population);
-                    Individual parent2 = selectParent(population);
-                    nextPopulation[i] = crossover(parent1, parent2);
-                    mutate(nextPopulation[i]);
-                }
-                population = nextPopulation;
+            Individual[] nextPopulation = new Individual[POPULATION_SIZE];
+            for (int i = 0; i < ELITE_COUNT; i++) {
+                nextPopulation[i] = population[i];
             }
 
-            writeToLog("AI Training Finished. Final Best Fitness: " + bestFitness);
-            writeToLog("Best Genes have been saved to " + GENE_FILE);
-            System.out.println("AI Training Finished. Final Best Fitness: " + bestFitness);
-            System.out.println("Best Genes have been saved to " + GENE_FILE);
-        }).join();
+            // 交叉與突變...
+            for (int i = ELITE_COUNT; i < POPULATION_SIZE; i++) {
+                Individual parent1 = selectParent(population);
+                Individual parent2 = selectParent(population);
+                nextPopulation[i] = crossover(parent1, parent2);
+                mutate(nextPopulation[i]);
+            }
+            population = nextPopulation;
+        }
+
+        report("AI Training Finished. Best: " + best + " (saved to " + GENE_FILE + ")");
+    }
+
+    // 訓練時的適應度帶有運氣成分，所以讓前幾名多玩幾場，平均成績真的更高才存檔
+    private void updateBest(Individual[] population, int generation) {
+        for (int i = 0; i < VALIDATION_CANDIDATES; i++) {
+            Validation result = validate(population[i].getGenes());
+            if (best == null || result.fitness > best.fitness) {
+                best = result;
+                bestGenes = population[i].getGenes();
+                saveBestGenes();
+                report("Generation " + generation + " - New best: " + best);
+            }
+        }
+    }
+
+    // 使用與正式遊戲相同的步數上限，統計多場的平均成績
+    private Validation validate(double[] genes) {
+        SnakeSimulator.SimulationResult[] results = IntStream.range(0, VALIDATION_GAMES).parallel()
+                .mapToObj(i -> new SnakeSimulator(width, height).run(new NeuralNetworkAI(genes), width + height))
+                .toArray(SnakeSimulator.SimulationResult[]::new);
+        return new Validation(results);
+    }
+
+    private static double fitnessOf(SnakeSimulator.SimulationResult result) {
+        return result.score * FOOD_REWARD - result.steps * STEP_PENALTY;
+    }
+
+    // 一個模型在驗證賽的成績
+    private static class Validation {
+        final double fitness;
+        final double averageScore;
+        final double stepsPerFood;
+
+        Validation(SnakeSimulator.SimulationResult[] results) {
+            double totalFitness = 0;
+            double totalScore = 0;
+            double totalSteps = 0;
+            for (SnakeSimulator.SimulationResult result : results) {
+                totalFitness += fitnessOf(result);
+                totalScore += result.score;
+                totalSteps += result.steps;
+            }
+            fitness = totalFitness / results.length;
+            averageScore = totalScore / results.length;
+            stepsPerFood = totalSteps / Math.max(1, totalScore);
+        }
+
+        @Override
+        public String toString() {
+            return String.format("average score %.1f, steps per food %.1f", averageScore, stepsPerFood);
+        }
     }
 
     private Individual[] initializePopulation() {
@@ -99,65 +143,20 @@ public class GeneticAlgorithmAI {
         return population;
     }
 
-    // 在類別初始化時計算 board 的理想值（不必每個個體都算）
-    private int computeIdealStepsPerFood(int boardWidth, int boardHeight, double scaleFactor, int buffer) {
-        double expectedDx = ((boardWidth + 1.0) * (boardWidth - 1.0)) / (3.0 * boardWidth);
-        double expectedDy = ((boardHeight + 1.0) * (boardHeight - 1.0)) / (3.0 * boardHeight);
-        double expectedManhattan = expectedDx + expectedDy;
-        int upperClamp = (boardWidth - 1) + (boardHeight - 1);
-        int ideal = (int) Math.ceil(expectedManhattan * scaleFactor + buffer);
-        return Math.max(1, Math.min(ideal, upperClamp));
-    }
-
-    // 根據模擬結果計算個體的適應度
+    // 根據模擬結果計算個體的適應度 (每個個體互不影響，可以平行計算)
     private void evaluatePopulation(Individual[] population) {
-        /*
-        scaleFactor = 1.2：遊戲地形通暢、蛇較容易直達食物 → 懲罰較嚴格（期望步數低）
-        scaleFactor = 1.5：一般情況（建議起始值）
-        scaleFactor = 1.8 ~ 2.0：若蛇常被自己擋路、或障礙多，給更寬鬆的步數
-         */
-        double scaleFactor = 1.3;  // 放大因子：1.2~2.0 範圍常用，視遊戲難度調整
-        int buffer = 3;           // 額外容忍步數(0~50)
-        int idealStepsPerFood = computeIdealStepsPerFood(GameSettings.screenWidth, GameSettings.screenHeight, scaleFactor, buffer);
+        // 訓練時用較短的步數上限 (格子數的一半)，讓繞圈的蛇早點結束
+        int maxSteps = (width / GameSettings.UNIT_SIZE) * (height / GameSettings.UNIT_SIZE) / 2;
 
-        for (Individual individual : population) {
+        Arrays.stream(population).parallel().forEach(individual -> {
             AI_Decision_Maker ai = new NeuralNetworkAI(individual.getGenes());
-            SnakeSimulator.SimulationResult result = simulator.run(ai);
-
-            double fitness = 0;
-            if (result.score == 0) {
-                // 沒吃到食物的懲罰減輕，但仍要鼓勵存活
-                fitness = Math.log(result.steps + 1) * 0.5; // 對數增長的生存獎勵
-            } else {
-                // 效率計算
-                double avgStepsPerFood = (double) result.steps / result.score;
-//                double idealSteps = 15.0; // 假設理想平均步數
-
-                // 主要分數：食物 × 效率獎勵
-                double efficiencyMultiplier = Math.max(0.1, idealStepsPerFood / avgStepsPerFood);
-                if (efficiencyMultiplier > 1.0) {
-                    efficiencyMultiplier = Math.pow(efficiencyMultiplier, 2.0); // 高效率平方獎勵
-                }
-
-                fitness = result.score * 1000.0 * efficiencyMultiplier;
-
-                // 微小的生存獎勵（避免完全忽略）
-                fitness += Math.log(result.steps + 1) * 1.5;
-
-                // 長度獎勵
-                fitness += Math.pow(result.score + 3, 1.2) * 50.0;
+            SnakeSimulator simulator = new SnakeSimulator(width, height);
+            double total = 0;
+            for (int i = 0; i < GAMES_PER_INDIVIDUAL; i++) {
+                total += fitnessOf(simulator.run(ai, maxSteps));
             }
-
-            // <<< 核心修改：將過程獎勵加入總適應度
-            // proximityReward 的權重需要調整，確保它既能產生引導作用，
-            // 又不至於壓過「吃到食物」這個主要目標的重要性。
-            // 可以先從一個較小的值開始，例如 1.0 或 5.0。
-            double proximityWeight = 10.0; // 這是一個超參數，需要實驗調整
-            fitness += result.proximityReward * proximityWeight;
-
-            // 確保適應度不會是負數
-            individual.setFitness(Math.max(1.0, fitness));
-        }
+            individual.setFitness(total / GAMES_PER_INDIVIDUAL);
+        });
     }
 
     // ============== 改進的選擇機制 ==============
@@ -213,7 +212,7 @@ public class GeneticAlgorithmAI {
     }
 
     private double[] loadGenes() {
-        NeuralNetwork nn = NeuralNetwork.loadFromFile(GENE_FILE,22, 16, 3);
+        NeuralNetwork nn = NeuralNetwork.loadFromFile(GENE_FILE, GameSettings.NUM_INPUTS, GameSettings.NUM_HIDDEN, GameSettings.NUM_OUTPUTS);
         return (nn != null) ? nn.getGenome() : null;
     }
 
@@ -221,13 +220,17 @@ public class GeneticAlgorithmAI {
     private void saveBestGenes() {
         if (bestGenes != null) {
             // 根據您的神經網路結構，建立一個新的 NeuralNetwork 實例
-            NeuralNetwork bestAI = new NeuralNetwork(22, 16, 3);
+            NeuralNetwork bestAI = new NeuralNetwork(GameSettings.NUM_INPUTS, GameSettings.NUM_HIDDEN, GameSettings.NUM_OUTPUTS);
             // 將最佳基因設定為此神經網路的基因組
             bestAI.setGenome(bestGenes);
             // 呼叫實例方法來儲存檔案
             bestAI.saveToFile(GENE_FILE);
-//            System.out.println("Best gene save to: " + GENE_FILE);
         }
+    }
+
+    private void report(String message) {
+        System.out.println(message);
+        writeToLog(message);
     }
 
     private void writeToLog(String message) {
