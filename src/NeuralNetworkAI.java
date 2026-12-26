@@ -53,7 +53,7 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
             isSafe[i] = isPositionSafe(nextPos, snakeBody, boardSize);
         }
         double[] outputs = neuralNetwork.predict(createInputVector(
-                head, food, currentDirection, isSafe, reachableSpace(snakeBody, possibleMoves, isSafe, boardSize)));
+                head, food, currentDirection, isSafe, lookAhead(snakeBody, possibleMoves, isSafe, boardSize)));
 
         // 找出最高分且安全的移動
         double maxSafeOutput = Double.NEGATIVE_INFINITY;
@@ -89,8 +89,9 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
      * [3]    食物在右邊 (1)、左邊 (-1) 或同一直線 (0)
      * [4]    食物在前方 (1)、後方 (-1) 或同一橫線 (0)
      * [5..7] 往前、左、右走之後還剩多少活動空間 (0 ~ 1)
+     * [8..10] 往前、左、右走之後是否還追得到自己的尾巴 (1 = 追得到)
      */
-    private double[] createInputVector(Point head, Point food, char direction, boolean[] isSafe, double[] space) {
+    private double[] createInputVector(Point head, Point food, char direction, boolean[] isSafe, double[] ahead) {
         Point forward = getNextPosition(new Point(0, 0), direction);
         Point right = getNextPosition(new Point(0, 0), turnRight(direction));
         int dx = food.x - head.x;
@@ -102,17 +103,21 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
                 isSafe[2] ? 0 : 1,
                 Integer.signum(dx * right.x + dy * right.y),
                 Integer.signum(dx * forward.x + dy * forward.y),
-                space[0],
-                space[1],
-                space[2]
+                ahead[0],
+                ahead[1],
+                ahead[2],
+                ahead[3],
+                ahead[4],
+                ahead[5]
         };
     }
 
     /**
-     * 計算往每個方向走之後能到達的格子數 (flood fill)，除以全部的空格數。
-     * 危險的方向為 0。
+     * 用 flood fill 找出往每個方向走之後能到達的區域。危險的方向都是 0。
+     * [0..2] 能到達的格子數，除以全部的空格數
+     * [3..5] 區域是否碰得到尾巴。尾巴會一直往前移，碰得到通常就代表有路可以離開
      */
-    private double[] reachableSpace(List<Point> snakeBody, char[] moves, boolean[] isSafe, Dimension boardSize) {
+    private double[] lookAhead(List<Point> snakeBody, char[] moves, boolean[] isSafe, Dimension boardSize) {
         int unit = GameSettings.UNIT_SIZE;
         // 無條件進位，與 isPositionSafe 的邊界判斷一致
         int cols = (boardSize.width + unit - 1) / unit;
@@ -128,7 +133,11 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
             region[cell] = -1;
         }
 
-        double[] space = new double[3];
+        // 走一步之後的尾巴位置
+        Point tail = snakeBody.get(snakeBody.size() - 2);
+        int tailCell = tail.y / unit * cols + tail.x / unit;
+
+        double[] ahead = new double[6];
         int[] regionSize = new int[4];
         int[] queue = new int[free];
         for (int i = 0; i < 3; i++) {
@@ -138,23 +147,34 @@ public class NeuralNetworkAI implements AI_Decision_Maker {
 
             // 同一塊區域只需要計算一次
             if (region[startCell] == 0) {
-                int id = i + 1;
+                int newId = i + 1;
                 int count = 0;
                 queue[count++] = startCell;
-                region[startCell] = id;
+                region[startCell] = newId;
                 for (int q = 0; q < count; q++) {
                     int cell = queue[q];
                     int x = cell % cols;
-                    if (x > 0 && region[cell - 1] == 0) { region[cell - 1] = id; queue[count++] = cell - 1; }
-                    if (x < cols - 1 && region[cell + 1] == 0) { region[cell + 1] = id; queue[count++] = cell + 1; }
-                    if (cell >= cols && region[cell - cols] == 0) { region[cell - cols] = id; queue[count++] = cell - cols; }
-                    if (cell < region.length - cols && region[cell + cols] == 0) { region[cell + cols] = id; queue[count++] = cell + cols; }
+                    if (x > 0 && region[cell - 1] == 0) { region[cell - 1] = newId; queue[count++] = cell - 1; }
+                    if (x < cols - 1 && region[cell + 1] == 0) { region[cell + 1] = newId; queue[count++] = cell + 1; }
+                    if (cell >= cols && region[cell - cols] == 0) { region[cell - cols] = newId; queue[count++] = cell - cols; }
+                    if (cell < region.length - cols && region[cell + cols] == 0) { region[cell + cols] = newId; queue[count++] = cell + cols; }
                 }
-                regionSize[id] = count;
+                regionSize[newId] = count;
             }
-            space[i] = (double) regionSize[region[startCell]] / free;
+            int id = region[startCell];
+            ahead[i] = (double) regionSize[id] / free;
+            ahead[i + 3] = touches(region, tailCell, id, cols) ? 1 : 0;
         }
-        return space;
+        return ahead;
+    }
+
+    // 指定格子的上下左右是否有屬於該區域的格子
+    private boolean touches(int[] region, int cell, int id, int cols) {
+        int x = cell % cols;
+        return (x > 0 && region[cell - 1] == id)
+                || (x < cols - 1 && region[cell + 1] == id)
+                || (cell >= cols && region[cell - cols] == id)
+                || (cell < region.length - cols && region[cell + cols] == id);
     }
 
     private char getCurrentDirection(List<Point> snakeBody) {

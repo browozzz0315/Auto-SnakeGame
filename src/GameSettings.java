@@ -11,7 +11,7 @@ public class GameSettings {
     public static int screenWidth;
     public static int screenHeight;
     // 神經網路結構 (改這裡就好，基因長度會自動計算)
-    public static final int NUM_INPUTS = 8;
+    public static final int NUM_INPUTS = 11;
     public static final int NUM_HIDDEN = 16;
     public static final int NUM_OUTPUTS = 3;
     // 基因長度 = (輸入層 * 隱藏層) + (隱藏層 * 輸出層) + 隱藏層偏置 + 輸出層偏置

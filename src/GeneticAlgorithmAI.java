@@ -22,7 +22,8 @@ public class GeneticAlgorithmAI {
     private static final int VALIDATION_GAMES = 40;    // 驗證時每個候選者玩幾場
 
     private static final double FOOD_REWARD = 100.0; // 每吃到一顆食物的得分
-    private static final double STEP_PENALTY = 1.0;  // 每走一步的扣分，鼓勵走短的路線
+    // 每走一步的扣分，只用來在食物數接近時分高下。太高的話，長蛇吃一顆要走很多步，會變成吃越多越不划算
+    private static final double STEP_PENALTY = 0.1;
 
     private final Random random = new Random();
     // 訓練好的最佳基因，以及它在驗證賽的成績
@@ -45,7 +46,12 @@ public class GeneticAlgorithmAI {
         // 嘗試從檔案載入上次訓練的進度
         double[] loadedGenes = loadGenes();
         if (loadedGenes != null) {
-            population[0].genes = loadedGenes; // 將載入的基因放進族群
+            // 用舊模型的變種組成族群，從現有的程度繼續進步，而不是重新學起
+            population[0].genes = loadedGenes;
+            for (int i = 1; i < POPULATION_SIZE; i++) {
+                population[i].genes = loadedGenes.clone();
+                mutate(population[i]);
+            }
             // 先替舊模型評分，新模型必須贏過它才能覆蓋存檔
             bestGenes = loadedGenes;
             best = validate(loadedGenes);
