@@ -99,3 +99,14 @@ javac -encoding UTF-8 -d out src/*.java
 java -cp out Train
 java -cp out Main
 ```
+
+## 各代回放
+
+從零開始訓練 100 代，把第 0、1、5、10、20、50、100 代最強的蛇存到 `history`，再用視窗切換觀看。不會動到 `best_genes.txt`。
+
+```powershell
+java -cp out Train --history
+java -cp out Replay
+```
+
+`←` `→` 切換世代、`↑` `↓` 調整速度、空白鍵暫停、`R` 換一組食物、`ESC` 離開。

@@ -1,8 +1,12 @@
 import java.io.BufferedWriter;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.stream.IntStream;
 
@@ -10,6 +14,11 @@ public class GeneticAlgorithmAI {
 
     private static final String GENE_FILE = "best_genes.txt";
     private static final String LOG_FILE = "training_log.txt";
+
+    // 各代紀錄 (給 Replay 使用)
+    static final String HISTORY_DIR = "history";
+    static final String HISTORY_INDEX = "index.csv";
+    private static final List<Integer> HISTORY_GENERATIONS = List.of(1, 5, 10, 20, 50, 100);
 
     private static final int POPULATION_SIZE = 250; // 族群大小
     private static final double MUTATION_RATE = 0.1; //通常突變率會設定在 1% 到 5% (0.01 ~ 0.05) 之間。過高的突變率會讓演算法難以收斂到最佳解；過低則可能陷入局部最優解
@@ -67,22 +76,67 @@ public class GeneticAlgorithmAI {
                 updateBest(population, generation);
             }
 
-            Individual[] nextPopulation = new Individual[POPULATION_SIZE];
-            for (int i = 0; i < ELITE_COUNT; i++) {
-                nextPopulation[i] = population[i];
-            }
-
-            // 交叉與突變...
-            for (int i = ELITE_COUNT; i < POPULATION_SIZE; i++) {
-                Individual parent1 = selectParent(population);
-                Individual parent2 = selectParent(population);
-                nextPopulation[i] = crossover(parent1, parent2);
-                mutate(nextPopulation[i]);
-            }
-            population = nextPopulation;
+            population = createNextGeneration(population);
         }
 
         report("AI Training Finished. Best: " + best + " (saved to " + GENE_FILE + ")");
+    }
+
+    // 從零開始訓練，並存下指定世代最強的蛇。不會讀取或覆蓋 best_genes.txt
+    public void recordHistory() throws IOException {
+        Files.createDirectories(Path.of(HISTORY_DIR));
+        StringBuilder index = new StringBuilder("generation,averageScore,stepsPerFood\n");
+        Individual[] population = initializePopulation();
+        // 第 0 代：完全沒訓練過的隨機蛇
+        saveHistory(0, population[0].getGenes(), validate(population[0].getGenes()), index);
+
+        for (int generation = 1; generation <= MAX_GENERATIONS; generation++) {
+            evaluatePopulation(population);
+            Arrays.sort(population, Comparator.comparingDouble(Individual::getFitness).reversed());
+
+            if (HISTORY_GENERATIONS.contains(generation)) {
+                // 前幾名多玩幾場，選出真正最強的那條
+                double[] strongest = null;
+                Validation strongestResult = null;
+                for (int i = 0; i < VALIDATION_CANDIDATES; i++) {
+                    Validation result = validate(population[i].getGenes());
+                    if (strongestResult == null || result.fitness > strongestResult.fitness) {
+                        strongest = population[i].getGenes();
+                        strongestResult = result;
+                    }
+                }
+                saveHistory(generation, strongest, strongestResult, index);
+            }
+            population = createNextGeneration(population);
+        }
+    }
+
+    private void saveHistory(int generation, double[] genes, Validation result, StringBuilder index) throws IOException {
+        NeuralNetwork network = new NeuralNetwork(GameSettings.NUM_INPUTS, GameSettings.NUM_HIDDEN, GameSettings.NUM_OUTPUTS);
+        network.setGenome(genes);
+        network.saveToFile(Path.of(HISTORY_DIR, historyFileName(generation)).toString());
+        index.append(String.format(Locale.ROOT, "%d,%.1f,%.1f%n", generation, result.averageScore, result.stepsPerFood));
+        Files.writeString(Path.of(HISTORY_DIR, HISTORY_INDEX), index);
+        System.out.println("Generation " + generation + ": " + result);
+    }
+
+    static String historyFileName(int generation) {
+        return String.format("gen_%03d.txt", generation);
+    }
+
+    // 保留精英，其餘由交叉與突變產生
+    private Individual[] createNextGeneration(Individual[] population) {
+        Individual[] nextPopulation = new Individual[POPULATION_SIZE];
+        for (int i = 0; i < ELITE_COUNT; i++) {
+            nextPopulation[i] = population[i];
+        }
+        for (int i = ELITE_COUNT; i < POPULATION_SIZE; i++) {
+            Individual parent1 = selectParent(population);
+            Individual parent2 = selectParent(population);
+            nextPopulation[i] = crossover(parent1, parent2);
+            mutate(nextPopulation[i]);
+        }
+        return nextPopulation;
     }
 
     // 訓練時的適應度帶有運氣成分，所以讓前幾名多玩幾場，平均成績真的更高才存檔

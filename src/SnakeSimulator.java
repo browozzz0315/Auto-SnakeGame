@@ -27,29 +27,39 @@ public class SnakeSimulator {
     private int TOTAL_STEPS;
 
     public SnakeSimulator(int width, int height) {
+        this(width, height, new Random());
+    }
+
+    // 傳入固定種子的 Random 可以重現同一組食物
+    public SnakeSimulator(int width, int height, Random random) {
         this.SCREEN_WIDTH = width;
         this.SCREEN_HEIGHT = height;
         this.GAME_UNITS = (SCREEN_WIDTH * SCREEN_HEIGHT) / (UNIT_SIZE * UNIT_SIZE);
-        this.random = new Random();
+        this.random = random;
     }
 
     // 執行一場完整的遊戲，並回傳得分與步數
     // maxStepsWithoutFood：連續這麼多步沒吃到食物就結束，避免無限繞圈
     public SimulationResult run(AI_Decision_Maker ai, int maxStepsWithoutFood) {
-        initGame();
+        reset();
 
         while (running && steps < maxStepsWithoutFood) {
-            direction = ai.decideDirection(snakeBody, food, new Dimension(SCREEN_WIDTH, SCREEN_HEIGHT));
-            move();
-            checkFood();
-            checkCollisions();
+            step(ai);
         }
 
         return new SimulationResult(getScore(), TOTAL_STEPS);
     }
 
+    // 走一步
+    public void step(AI_Decision_Maker ai) {
+        direction = ai.decideDirection(snakeBody, food, new Dimension(SCREEN_WIDTH, SCREEN_HEIGHT));
+        move();
+        checkFood();
+        checkCollisions();
+    }
+
     // 初始化遊戲
-    private void initGame() {
+    public void reset() {
         snakeBody = new ArrayList<>();
         // 與 GamePanel 相同：從畫面中心開始，長度為 4
         int startX = (SCREEN_WIDTH / (2 * UNIT_SIZE)) * UNIT_SIZE;
@@ -99,7 +109,7 @@ public class SnakeSimulator {
     private void checkFood() {
         if (snakeBody.get(0).equals(food)) {
             steps = 0;
-            if (snakeBody.size() >= GAME_UNITS) {
+            if (isBoardFull()) {
                 running = false; // 畫面已填滿，沒有地方可以放食物
                 return;
             }
@@ -134,8 +144,29 @@ public class SnakeSimulator {
     }
 
     // 獲取得分
-    private int getScore() {
+    public int getScore() {
         return snakeBody.size() - INITIAL_LENGTH;
+    }
+
+    public List<Point> getSnakeBody() {
+        return snakeBody;
+    }
+
+    public Point getFood() {
+        return food;
+    }
+
+    public boolean isRunning() {
+        return running;
+    }
+
+    public boolean isBoardFull() {
+        return snakeBody.size() >= GAME_UNITS;
+    }
+
+    // 距離上次吃到食物走了幾步
+    public int getStepsSinceFood() {
+        return steps;
     }
 
     // 模擬結果類別
