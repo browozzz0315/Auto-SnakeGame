@@ -2,9 +2,11 @@
 
     python train.py --minutes 10            從頭訓練
     python train.py --minutes 10 --resume   從上次的進度接著練
+    加上 --final-lr 5e-5 可以讓學習率慢慢降低，後期進步比較穩定
 """
 import argparse
 import csv
+import os
 import time
 from collections import Counter
 from pathlib import Path
@@ -16,9 +18,11 @@ from torch import nn
 from model import SnakeNet, choose_best
 from snake_env import SnakeEnv
 
-FOLDER = Path(__file__).parent / "checkpoints"
+# 可以用環境變數換資料夾，同時跑不同的實驗
+FOLDER = Path(os.environ.get("SNAKE_CHECKPOINTS", Path(__file__).parent / "checkpoints"))
 INDEX = FOLDER / "index.csv"
 LATEST = FOLDER / "latest.pt"
+BEST = FOLDER / "best.pt"
 
 ENVS = 256           # 同時玩幾盤
 STEPS = 64           # 每盤走幾步後更新一次
@@ -31,6 +35,9 @@ CLIP = 0.2           # PPO 的核心：每次更新，選擇的機率最多只�
 ENTROPY = 0.01       # 鼓勵多嘗試不同方向
 # 練到這些步數時存檔，之後可以回放比較
 SNAPSHOTS = [0, 100_000, 300_000, 1_000_000, 3_000_000, 10_000_000, 30_000_000, 100_000_000]
+
+
+CHECK_EVERY = 2_000_000  # 每練這麼多步就評分一次，保留成績最好的版本
 
 
 def evaluate(net, games=200, seed=12345):
@@ -47,7 +54,7 @@ def evaluate(net, games=200, seed=12345):
     return values.mean(), values.max(), dict(reasons)
 
 
-def collect(net, env):
+def collect(net, env, gamma=GAMMA):
     """讓目前的網路去玩，把每一步的局面、選擇和獎勵記錄下來。"""
     data = {name: [] for name in ("planes", "legal", "action", "logp", "value", "reward", "done")}
     scores = []
@@ -72,8 +79,8 @@ def collect(net, env):
     for t in reversed(range(STEPS)):
         alive = (~data["done"][t]).float()
         next_value = last_value if t == STEPS - 1 else data["value"][t + 1]
-        surprise = data["reward"][t] + GAMMA * next_value * alive - data["value"][t]
-        running = surprise + GAMMA * LAMBDA * alive * running
+        surprise = data["reward"][t] + gamma * next_value * alive - data["value"][t]
+        running = surprise + gamma * LAMBDA * alive * running
         advantage[t] = running
     data["advantage"] = advantage
     data["target"] = advantage + data["value"]
@@ -101,7 +108,32 @@ def update(net, optimizer, data):
             optimizer.step()
 
 
+def save_latest(net, optimizer, step):
+    """先寫到暫存檔再換過去，中途斷電也不會弄壞原本的進度。"""
+    temporary = LATEST.with_suffix(".tmp")
+    torch.save({"net": net.state_dict(), "optimizer": optimizer.state_dict(), "step": step}, temporary)
+    os.replace(temporary, LATEST)
+
+
+def recorded_steps():
+    if not INDEX.exists():
+        return set()
+    with INDEX.open(encoding="utf-8") as file:
+        return {int(row["step"]) for row in csv.DictReader(file)}
+
+
+def keep_best(net, step):
+    """訓練時成績會上下晃動，所以另外保留評分最高的版本。"""
+    mean, _, reasons = evaluate(net)
+    best = torch.load(BEST)["mean"] if BEST.exists() else -1
+    if mean > best:
+        torch.save({"net": net.state_dict(), "step": step, "mean": float(mean)}, BEST)
+    print(f"[評分] {step:,} 步：平均 {mean:.1f} 顆，結束原因 {reasons}{'，目前最佳' if mean > best else ''}", flush=True)
+
+
 def save_snapshot(net, step):
+    if step in recorded_steps():
+        return
     mean, best, reasons = evaluate(net)
     torch.save(net.state_dict(), FOLDER / f"step_{step}.pt")
     is_new = not INDEX.exists()
@@ -117,11 +149,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=float, default=10)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--lr", type=float, default=LEARNING_RATE)
+    parser.add_argument("--final-lr", type=float, help="訓練結束時的學習率，預設維持不變")
+    parser.add_argument("--gamma", type=float, default=GAMMA, help="越接近 1，越重視未來")
     args = parser.parse_args()
 
     FOLDER.mkdir(exist_ok=True)
     net = SnakeNet()
-    optimizer = torch.optim.Adam(net.parameters(), lr=LEARNING_RATE, eps=1e-5)
+    optimizer = torch.optim.Adam(net.parameters(), lr=args.lr, eps=1e-5)
     step = 0
     if args.resume:
         saved = torch.load(LATEST)
@@ -137,22 +172,29 @@ def main():
     started = last_report = time.time()
     first_step = step
     recent = []
-    while time.time() - started < args.minutes * 60:
-        data, scores = collect(net, env)
+    final_lr = args.lr if args.final_lr is None else args.final_lr
+    while (progress := (time.time() - started) / (args.minutes * 60)) < 1:
+        # 每次都重新設定，因為接續訓練時會載入舊的學習率
+        for group in optimizer.param_groups:
+            group["lr"] = args.lr + (final_lr - args.lr) * progress
+        data, scores = collect(net, env, args.gamma)
         update(net, optimizer, data)
         recent = (recent + scores)[-1000:]
         previous, step = step, step + ENVS * STEPS
 
         if any(previous < mark <= step for mark in SNAPSHOTS):
             save_snapshot(net, step)
+            save_latest(net, optimizer, step)
+        if previous // CHECK_EVERY != step // CHECK_EVERY:
+            keep_best(net, step)
         if time.time() - last_report > 20:
             last_report = time.time()
             speed = (step - first_step) / (last_report - started)
             average = np.mean(recent) if recent else 0
             print(f"{step:,} 步，最近 {len(recent)} 場平均 {average:.1f} 顆，每秒 {speed:,.0f} 步", flush=True)
-            torch.save({"net": net.state_dict(), "optimizer": optimizer.state_dict(), "step": step}, LATEST)
+            save_latest(net, optimizer, step)
 
-    torch.save({"net": net.state_dict(), "optimizer": optimizer.state_dict(), "step": step}, LATEST)
+    save_latest(net, optimizer, step)
     save_snapshot(net, step)
 
 
